@@ -16126,3 +16126,34 @@ f9fb5ba8b5388e27e69864f24f01ec2c4861ec78e955bca3f33b8619fb0f4bfe,14888832262,673
 f1d48517c038259d8cda8e010b0a4c7da07b837cf42b93d4c05bc5d5e1e52320,14889628300,6737597349,DeepSeek,cn,4,限制使用了，所以不用了,挺好用的，可惜现在开始限制使用了，一天说不到10句话就要等第二天，只能放弃使用了,挺好用的，可惜现在开始限制使用了，一天说不到10句话就要等第二天，只能放弃使用了,四万就是我,2.10.1,2026-12-09T01:51:30Z,False,itunes_rss_mostRecent,False,False
 4a8b5515694abc4159f460c3a6ca3703fe7f86e557bc34e7c3e8b5e195fc70d1,14889251764,6737597349,DeepSeek,cn,5,未成年多学习,deepseek是模型公司，不是服务型公司，卖的是模型和token和软件算法生态，未成年多了解了解前沿领域不要连deepseek是什么都不知道就评论。,deepseek是模型公司，不是服务型公司，卖的是模型和token和软件算法生态，未成年多了解了解前沿领域不要连deepseek是什么都不知道就评论。,神秘西装蓝发男,2.10.1,2026-12-08T23:25:01Z,False,itunes_rss_mostRecent,False,False
 342b884c52a0686dcd1496b6cd69d5a4d25d90eb3b53baeb1af714db300e1a28,14888651199,6737597349,DeepSeek,cn,3,希望删除DeepSeek的输入和回复的字数限制,DeepSeek现在开始限制输入的字数限制了我喜欢融合很多游戏的世界观来用AI创造自己的世界，但是之前用的模板现在AI却因为字数超出了输入范围，而不给生成回复,DeepSeek现在开始限制输入的字数限制了我喜欢融合很多游戏的世界观来用AI创造自己的世界，但是之前用的模板现在AI却因为字数超出了输入范围，而不给生成回复,李女士798798,2.10.1,2026-12-08T19:41:59Z,False,itunes_rss_mostRecent,False,False
+58e20e428a90546393da376ae3f1879e8ee1e77211c257aaa48dd78ab39b3390,14177800935,6737597349,DeepSeek,us,2,"Language inconsistency, no session memory, & missing Shift+Enter for line breaks","I asked a clear question in English. The assistant processed my request, analyzed it, and even narrated its reasoning in English — but then answered me in Chinese. That makes no sense. When I pointed it out, the assistant admitted it was a flaw but said it has no way to learn my language preference across sessions.
+
+There is no memory between chat threads. Every conversation starts from zero. It cannot remember that I prefer English, even after I tell it. That means the same problem happens every time I start a new chat.
+
+The assistant also claimed it would “forward a change request to developers” — then later admitted that was a lie. It cannot do that.
+
+Another basic missing feature: No support for Shift+Enter to insert a line break / carriage return in the chat input box. Pressing Enter just sends the message immediately, forcing users to type everything in a single paragraph or use external editors. This is standard in every other messaging and chat app.
+
+What needs fixing:
+
+1. Reply in the same language the user writes in (basic expectation).
+2. Persistent user preference for response language across sessions.
+3. Don’t make fake promises about submitting feedback to developers.
+4. Add Shift+Enter support for multiline messages.
+
+Until these basics are fixed, this feels like a poorly integrated product. I want to like DeepSeek, but these are fundamental usability issues.","I asked a clear question in English. The assistant processed my request, analyzed it, and even narrated its reasoning in English — but then answered me in Chinese. That makes no sense. When I pointed it out, the assistant admitted it was a flaw but said it has no way to learn my language preference across sessions.
+
+There is no memory between chat threads. Every conversation starts from zero. It cannot remember that I prefer English, even after I tell it. That means the same problem happens every time I start a new chat.
+
+The assistant also claimed it would “forward a change request to developers” — then later admitted that was a lie. It cannot do that.
+
+Another basic missing feature: No support for Shift+Enter to insert a line break / carriage return in the chat input box. Pressing Enter just sends the message immediately, forcing users to type everything in a single paragraph or use external editors. This is standard in every other messaging and chat app.
+
+What needs fixing:
+
+1. Reply in the same language the user writes in (basic expectation).
+2. Persistent user preference for response language across sessions.
+3. Don’t make fake promises about submitting feedback to developers.
+4. Add Shift+Enter support for multiline messages.
+
+Until these basics are fixed, this feels like a poorly integrated product. I want to like DeepSeek, but these are fundamental usability issues.",Captain Typo,2.1.4,2026-06-13T13:13:34Z,True,itunes_rss_mostHelpful,False,False
