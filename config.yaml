@@ -107,6 +107,12 @@ monitored_apps:
   - id: "310633997"
     name: "WhatsApp"
     countries: ["us"]
+  - id: "384830320"
+    name: "Life360"
+    countries: ["us"]
+  - id: "6753807741"
+    name: "frenzy"
+    countries: ["us"]
 
 
 
