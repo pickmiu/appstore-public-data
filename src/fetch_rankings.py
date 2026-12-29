@@ -85,84 +85,112 @@ def is_game_item(genre_ids: List[str], genre_names: List[str]) -> bool:
     return False
 
 
+def _fetch_main_chart_itunes_rss(region: str, limit: int = 100, exclude_games: bool = True) -> List[Dict[str, Any]]:
+    """
+    Fetch the Top Free main chart via iTunes RSS (supports limit=200 for non-game padding).
+    """
+    url = f"https://itunes.apple.com/{region}/rss/topfreeapplications/limit=200/json"
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        entries = data.get("feed", {}).get("entry", [])
+        apps = []
+        for e in entries:
+            if not isinstance(e, dict):
+                continue
+            cat_label = e.get("category", {}).get("attributes", {}).get("label", "")
+            cat_id = str(e.get("category", {}).get("attributes", {}).get("im:id", ""))
+
+            if exclude_games and is_game_item([cat_id], [cat_label]):
+                continue
+
+            link_obj = e.get("link")
+            if isinstance(link_obj, list) and link_obj:
+                app_url = link_obj[0].get("attributes", {}).get("href", "")
+            elif isinstance(link_obj, dict):
+                app_url = link_obj.get("attributes", {}).get("href", "")
+            else:
+                app_url = ""
+
+            id_obj = e.get("id")
+            if isinstance(id_obj, dict):
+                app_id = id_obj.get("attributes", {}).get("im:id", "")
+            else:
+                app_id = str(id_obj or "")
+
+            apps.append({
+                "id": app_id,
+                "name": e.get("im:name", {}).get("label", ""),
+                "artist": e.get("im:artist", {}).get("label", ""),
+                "genre": cat_label,
+                "url": app_url
+            })
+            if len(apps) >= limit:
+                break
+        return apps
+
+
+def _fetch_main_chart_apple_media(region: str, limit: int = 100, exclude_games: bool = True) -> List[Dict[str, Any]]:
+    """
+    Fetch the Top Free main chart via Apple Media Services Feed API.
+    Clamps request count to 100 to respect the API's hard ceiling (larger values return HTTP 500).
+    """
+    api_limit = min(max(1, limit), 100)
+    url = f"https://rss.applemarketingtools.com/api/v2/{region}/apps/top-free/{api_limit}/apps.json"
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        results = data.get("feed", {}).get("results", [])
+        apps = []
+        for item in results:
+            genres = [g.get("name", "") for g in item.get("genres", [])]
+            genre_ids = [str(g.get("genreId", "")) for g in item.get("genres", [])]
+
+            if exclude_games and is_game_item(genre_ids, genres):
+                continue
+
+            primary_genre = genres[0] if genres else ""
+            apps.append({
+                "id": item.get("id", ""),
+                "name": item.get("name", ""),
+                "artist": item.get("artistName", ""),
+                "genre": primary_genre,
+                "url": item.get("url", f"https://apps.apple.com/{region}/app/id{item.get('id')}")
+            })
+            if len(apps) >= limit:
+                break
+        return apps
+
+
 def fetch_main_chart(region: str, limit: int = 100, exclude_games: bool = True) -> List[Dict[str, Any]]:
     """
     Fetch the Top Free main chart, supporting non-game filtering.
-    Prioritizes modern Apple Media Services Feed API, falling back to iTunes RSS.
+    When exclude_games is True or limit > 100, prefers iTunes RSS (limit=200) so non-game padding
+    succeeds without hitting Apple Media Services' 100-item ceiling (HTTP 500).
     """
-    # Request up to 200 items so that after game filtering the chart can still be padded up to `limit`
-    url = f"https://rss.applemarketingtools.com/api/v2/{region}/apps/top-free/200/apps.json"
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    if exclude_games or limit > 100:
+        sources = (
+            ("iTunes RSS", _fetch_main_chart_itunes_rss),
+            ("Apple Media Services", _fetch_main_chart_apple_media),
+        )
+    else:
+        sources = (
+            ("Apple Media Services", _fetch_main_chart_apple_media),
+            ("iTunes RSS", _fetch_main_chart_itunes_rss),
+        )
 
-    try:
-        with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            results = data.get("feed", {}).get("results", [])
-            apps = []
-            for item in results:
-                genres = [g.get("name", "") for g in item.get("genres", [])]
-                genre_ids = [str(g.get("genreId", "")) for g in item.get("genres", [])]
-
-                if exclude_games and is_game_item(genre_ids, genres):
-                    continue
-
-                primary_genre = genres[0] if genres else ""
-                apps.append({
-                    "id": item.get("id", ""),
-                    "name": item.get("name", ""),
-                    "artist": item.get("artistName", ""),
-                    "genre": primary_genre,
-                    "url": item.get("url", f"https://apps.apple.com/{region}/app/id{item.get('id')}")
-                })
-                if len(apps) >= limit:
-                    break
-            return apps
-    except Exception as e:
-        print(f"[{region.upper()}] Apple Media Services main chart request failed, falling back to iTunes RSS: {e}", file=sys.stderr)
-
-    # Fallback to iTunes RSS (request up to 200 items for non-game padding)
-    fallback_url = f"https://itunes.apple.com/{region}/rss/topfreeapplications/limit=200/json"
-    fallback_req = urllib.request.Request(fallback_url, headers={"User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(fallback_req, timeout=REQUEST_TIMEOUT) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            entries = data.get("feed", {}).get("entry", [])
-            apps = []
-            for e in entries:
-                if not isinstance(e, dict):
-                    continue
-                cat_label = e.get("category", {}).get("attributes", {}).get("label", "")
-                cat_id = str(e.get("category", {}).get("attributes", {}).get("im:id", ""))
-
-                if exclude_games and is_game_item([cat_id], [cat_label]):
-                    continue
-
-                link_obj = e.get("link")
-                if isinstance(link_obj, list) and link_obj:
-                    app_url = link_obj[0].get("attributes", {}).get("href", "")
-                elif isinstance(link_obj, dict):
-                    app_url = link_obj.get("attributes", {}).get("href", "")
-                else:
-                    app_url = ""
-
-                id_obj = e.get("id")
-                if isinstance(id_obj, dict):
-                    app_id = id_obj.get("attributes", {}).get("im:id", "")
-                else:
-                    app_id = str(id_obj or "")
-
-                apps.append({
-                    "id": app_id,
-                    "name": e.get("im:name", {}).get("label", ""),
-                    "artist": e.get("im:artist", {}).get("label", ""),
-                    "genre": cat_label,
-                    "url": app_url
-                })
-                if len(apps) >= limit:
-                    break
-            return apps
-    except Exception as ex:
-        print(f"[{region.upper()}] iTunes RSS fallback main chart failed: {ex}", file=sys.stderr)
+    for idx, (label, fetcher) in enumerate(sources):
+        try:
+            apps = fetcher(region, limit=limit, exclude_games=exclude_games)
+            if apps:
+                return apps
+            if idx == 0:
+                print(f"[{region.upper()}] {label} main chart returned empty, falling back to {sources[1][0]}", file=sys.stderr)
+        except Exception as e:
+            if idx == 0:
+                print(f"[{region.upper()}] {label} main chart request failed, falling back to {sources[1][0]}: {e}", file=sys.stderr)
+            else:
+                print(f"[{region.upper()}] {label} fallback main chart failed: {e}", file=sys.stderr)
 
     return []
 

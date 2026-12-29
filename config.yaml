@@ -8,6 +8,7 @@ retention:
   reviews_max_count: 1000000   # Maximum latest reviews per application (1M)
   keep_all_helpful: true       # Permanently retain all "Most Helpful" reviews (exempt from expiry)
   chunk_size_mb: 45            # Maximum chunk size in MB (splits into _partN.csv when exceeded)
+  prune_hour_utc: 0            # Daily UTC hour (00:00-00:29 UTC) for lifecycle pruning
   rankings_days: 365           # Default retention for ranking snapshots in days (1 year)
 
 # 2. Monitored Applications List (Incremental Review Monitoring)
@@ -154,3 +155,5 @@ rankings:
 # 4. Overflow Alert & Flood Monitoring (Ceiling Detection)
 monitoring:
   overflow_alert_threshold: 300   # Alert threshold for new reviews hitting 500 ceiling in single run
+  enable_web_featured: false      # Disabled by default; RSS mostHelpful covers featured reviews without Web 429s
+  helpful_hours_utc: [0, 12]      # UTC hours (00:00 and 12:00 slots) to refresh RSS mostHelpful reviews

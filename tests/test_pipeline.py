@@ -5,10 +5,12 @@ test_pipeline.py - Unit tests for data cleaning, deduplication, and lifecycle ma
 """
 
 import os
+import json
 import shutil
 import tempfile
 import csv
 import unittest
+from unittest.mock import patch, MagicMock
 from datetime import datetime, timezone, timedelta
 
 from src.pipeline import (
@@ -21,8 +23,15 @@ from src.pipeline import (
     prune_reviews_data,
     CSV_COLUMNS
 )
-from src.fetch_rankings import is_game_item, prune_historical_rankings
-from src.fetch_reviews import check_overflow_risk, get_review_filename, build_reviews_commit_message
+from src.fetch_rankings import is_game_item, prune_historical_rankings, fetch_main_chart
+from src.fetch_reviews import (
+    check_overflow_risk,
+    get_review_filename,
+    build_reviews_commit_message,
+    fetch_web_featured_reviews,
+    is_scheduled_utc_slot,
+    run_reviews_pipeline,
+)
 
 
 class TestPipeline(unittest.TestCase):
@@ -274,6 +283,177 @@ class TestPipeline(unittest.TestCase):
         save_reviews_to_csv([cleaned], self.test_csv)
         report = prune_reviews_data(self.test_csv, retention_days=180, max_count=1000)
         self.assertEqual(report["total_after"], 1)
+
+    def test_fetch_web_featured_reviews_parses_ssr_json(self):
+        payload = {
+            "data": [
+                {
+                    "data": {
+                        "shelfMapping": {
+                            "allProductReviews": {
+                                "items": [
+                                    {"review": {}},  # Invalid entry should be skipped without blocking subsequent items
+                                    {
+                                        "review": {
+                                            "id": "web_rev_1",
+                                            "title": "Solid app",
+                                            "contents": "Works reliably every day.",
+                                            "reviewerName": "Alice",
+                                            "rating": 5,
+                                            "date": "2026-12-20T08:00:00Z"
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+        html = f'<html><script type="application/json">{json.dumps(payload)}</script></html>'.encode("utf-8")
+
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = html
+        mock_resp.__enter__.return_value = mock_resp
+        mock_resp.__exit__.return_value = False
+
+        with patch("src.fetch_reviews.urllib.request.urlopen", return_value=mock_resp):
+            reviews = fetch_web_featured_reviews("123456", "DemoApp", country="us")
+
+        self.assertEqual(len(reviews), 1)
+        self.assertEqual(reviews[0]["review_id"], "web_rev_1")
+        self.assertEqual(reviews[0]["title"], "Solid app")
+        self.assertEqual(reviews[0]["content"], "Works reliably every day.")
+        self.assertEqual(reviews[0]["author"], "Alice")
+        self.assertEqual(reviews[0]["rating"], 5)
+        self.assertTrue(reviews[0]["is_most_helpful"])
+        self.assertEqual(reviews[0]["source"], "web_ssr_helpful")
+
+    def test_is_scheduled_utc_slot(self):
+        self.assertTrue(is_scheduled_utc_slot(datetime(2026, 12, 29, 0, 0, tzinfo=timezone.utc), [0, 12]))
+        self.assertTrue(is_scheduled_utc_slot(datetime(2026, 12, 29, 12, 29, tzinfo=timezone.utc), [0, 12]))
+        self.assertFalse(is_scheduled_utc_slot(datetime(2026, 12, 29, 0, 30, tzinfo=timezone.utc), [0, 12]))
+        self.assertFalse(is_scheduled_utc_slot(datetime(2026, 12, 29, 1, 5, tzinfo=timezone.utc), [0, 12]))
+        self.assertFalse(is_scheduled_utc_slot(datetime(2026, 12, 29, 12, 45, tzinfo=timezone.utc), [0, 12]))
+
+    def test_run_reviews_pipeline_schedule_controls(self):
+        orig_cwd = os.getcwd()
+        try:
+            os.chdir(self.test_dir)
+            os.makedirs(os.path.join(self.test_dir, "data"), exist_ok=True)
+
+            # Seed an existing app CSV with 1 expired ordinary review so we can observe whether pruning ran
+            existing_csv = os.path.join(self.test_dir, "data", "reviews_100_OldApp_us.csv")
+            old_date = (datetime.now(timezone.utc) - timedelta(days=200)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            save_reviews_to_csv(
+                [{"review_id": "old1", "app_id": "100", "app_name": "OldApp", "country": "us", "rating": 4, "title": "Old", "content": "Expired", "author": "U1", "review_date": old_date, "is_most_helpful": False}],
+                existing_csv
+            )
+
+            cfg = {
+                "retention": {"reviews_days": 180, "reviews_max_count": 10000, "keep_all_helpful": True, "prune_hour_utc": 0},
+                "monitoring": {"overflow_alert_threshold": 300, "enable_web_featured": False, "helpful_hours_utc": [0, 12]},
+                "monitored_apps": [
+                    {"id": "100", "name": "OldApp", "countries": ["us"]},
+                    {"id": "200", "name": "NewApp", "countries": ["us"]},
+                ],
+            }
+
+            calls = []
+
+            def fake_monitor(app_id, app_name, countries, max_pages_per_country=10, return_stats=False, include_web_featured=False, include_most_helpful=True):
+                calls.append((app_id, include_web_featured, include_most_helpful))
+                stats = {"hit_ceiling": False, "ceiling_details": [], "recent_attempts": 1, "recent_empty_countries": []}
+                return ([], stats) if return_stats else []
+
+            # 1. Outside scheduled slot (03:15 UTC): OldApp skips helpful/web/prune; NewApp still fetches helpful
+            with patch("src.fetch_reviews.monitor_app_reviews", side_effect=fake_monitor):
+                run_reviews_pipeline(cfg, now_utc=datetime(2026, 12, 29, 3, 15, tzinfo=timezone.utc))
+
+            self.assertEqual(calls, [("100", False, False), ("200", False, True)])
+            with open(existing_csv, encoding="utf-8-sig") as f:
+                self.assertEqual(len(list(csv.DictReader(f))), 1)  # Pruning skipped
+
+            # 2. Inside scheduled slot (00:05 UTC): both apps fetch helpful and pruning runs
+            calls.clear()
+            with patch("src.fetch_reviews.monitor_app_reviews", side_effect=fake_monitor):
+                run_reviews_pipeline(cfg, now_utc=datetime(2026, 12, 29, 0, 5, tzinfo=timezone.utc))
+
+            self.assertEqual(calls, [("100", False, True), ("200", False, True)])
+            with open(existing_csv, encoding="utf-8-sig") as f:
+                self.assertEqual(len(list(csv.DictReader(f))), 0)  # Expired ordinary review pruned
+        finally:
+            os.chdir(orig_cwd)
+
+    def test_fetch_main_chart_avoids_200_limit_error(self):
+        requested_urls = []
+
+        def make_resp(payload):
+            m = MagicMock()
+            m.read.return_value = json.dumps(payload).encode("utf-8")
+            m.__enter__.return_value = m
+            m.__exit__.return_value = False
+            return m
+
+        rss_payload = {
+            "feed": {
+                "entry": [
+                    {
+                        "id": {"attributes": {"im:id": "111"}},
+                        "im:name": {"label": "GameApp"},
+                        "im:artist": {"label": "Dev"},
+                        "category": {"attributes": {"label": "Games", "im:id": "6014"}},
+                        "link": {"attributes": {"href": "https://apps.apple.com/us/app/id111"}}
+                    },
+                    {
+                        "id": {"attributes": {"im:id": "222"}},
+                        "im:name": {"label": "ToolApp"},
+                        "im:artist": {"label": "Maker"},
+                        "category": {"attributes": {"label": "Utilities", "im:id": "6002"}},
+                        "link": {"attributes": {"href": "https://apps.apple.com/us/app/id222"}}
+                    },
+                ]
+            }
+        }
+        ams_payload = {
+            "feed": {
+                "results": [
+                    {"id": "333", "name": "ChatApp", "artistName": "Co", "genres": [{"name": "Social Networking", "genreId": "6005"}], "url": "https://apps.apple.com/us/app/id333"}
+                ]
+            }
+        }
+
+        def fake_urlopen_primary(req, timeout=12):
+            url = req.full_url
+            requested_urls.append(url)
+            if "itunes.apple.com" in url:
+                return make_resp(rss_payload)
+            return make_resp(ams_payload)
+
+        with patch("src.fetch_rankings.urllib.request.urlopen", side_effect=fake_urlopen_primary):
+            apps = fetch_main_chart("us", limit=100, exclude_games=True)
+
+        self.assertEqual([a["id"] for a in apps], ["222"])
+        self.assertEqual(len(requested_urls), 1)
+        self.assertIn("itunes.apple.com/us/rss/topfreeapplications/limit=200/json", requested_urls[0])
+        self.assertFalse(any("applemarketingtools.com" in u for u in requested_urls))
+
+        # Verify fallback to Apple Media Services clamps limit to 100 (never /200/)
+        requested_urls.clear()
+
+        def fake_urlopen_fallback(req, timeout=12):
+            url = req.full_url
+            requested_urls.append(url)
+            if "itunes.apple.com" in url:
+                raise RuntimeError("simulated RSS outage")
+            return make_resp(ams_payload)
+
+        with patch("src.fetch_rankings.urllib.request.urlopen", side_effect=fake_urlopen_fallback):
+            apps_fb = fetch_main_chart("us", limit=100, exclude_games=True)
+
+        self.assertEqual([a["id"] for a in apps_fb], ["333"])
+        self.assertTrue(any("top-free/100/apps.json" in u for u in requested_urls))
+        self.assertFalse(any("top-free/200/apps.json" in u for u in requested_urls))
 
 
 if __name__ == "__main__":

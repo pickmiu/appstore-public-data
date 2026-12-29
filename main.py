@@ -59,6 +59,16 @@ def main():
         default="config.yaml",
         help="Path to configuration file"
     )
+    parser.add_argument(
+        "--force-helpful",
+        action="store_true",
+        help="Force RSS mostHelpful refresh regardless of helpful_hours_utc schedule"
+    )
+    parser.add_argument(
+        "--force-prune",
+        action="store_true",
+        help="Force lifecycle pruning regardless of prune_hour_utc schedule"
+    )
 
     args = parser.parse_args()
     config = load_config(args.config)
@@ -72,7 +82,11 @@ def main():
 
     if args.mode in ("reviews", "all"):
         try:
-            run_reviews_pipeline(config)
+            run_reviews_pipeline(
+                config,
+                force_helpful=args.force_helpful,
+                force_prune=args.force_prune
+            )
         except Exception as e:
             print(f"[Error] Reviews pipeline failed: {e}", file=sys.stderr)
             traceback.print_exc()

@@ -15,9 +15,10 @@ import sys
 import json
 import time
 import urllib.request
+from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
 
-from src.pipeline import save_reviews_to_csv, prune_reviews_data
+from src.pipeline import save_reviews_to_csv, prune_reviews_data, get_app_chunk_files
 
 REQUEST_TIMEOUT = 15
 USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -71,31 +72,31 @@ def fetch_web_featured_reviews(app_id: str, app_name: str, country: str = "us") 
                             if not rev or not isinstance(rev, dict):
                                 continue
 
-                                review_id = str(rev.get("id") or rev.get("targetReviewId", ""))
-                                if not review_id or review_id in seen_review_ids:
-                                    continue
+                            review_id = str(rev.get("id") or rev.get("targetReviewId", ""))
+                            if not review_id or review_id in seen_review_ids:
+                                continue
 
-                                seen_review_ids.add(review_id)
-                                title = str(rev.get("title", ""))
-                                content = str(rev.get("contents") or rev.get("body") or rev.get("text", ""))
-                                author = str(rev.get("reviewerName", "Anonymous"))
-                                rating = rev.get("rating", 5)
-                                review_date = rev.get("date", "")
+                            seen_review_ids.add(review_id)
+                            title = str(rev.get("title", ""))
+                            content = str(rev.get("contents") or rev.get("body") or rev.get("text", ""))
+                            author = str(rev.get("reviewerName", "Anonymous"))
+                            rating = rev.get("rating", 5)
+                            review_date = rev.get("date", "")
 
-                                featured_reviews.append({
-                                    "review_id": review_id,
-                                    "app_id": str(app_id),
-                                    "app_name": app_name,
-                                    "country": country,
-                                    "rating": rating,
-                                    "title": title,
-                                    "content": content,
-                                    "author": author,
-                                    "version": "",
-                                    "review_date": review_date,
-                                    "is_most_helpful": True,
-                                    "source": "web_ssr_helpful"
-                                })
+                            featured_reviews.append({
+                                "review_id": review_id,
+                                "app_id": str(app_id),
+                                "app_name": app_name,
+                                "country": country,
+                                "rating": rating,
+                                "title": title,
+                                "content": content,
+                                "author": author,
+                                "version": "",
+                                "review_date": review_date,
+                                "is_most_helpful": True,
+                                "source": "web_ssr_helpful"
+                            })
                         break
         except Exception as e:
             print(f"[{country.upper()}|Web] Error scraping featured reviews ({url}): {e}", file=sys.stderr)
@@ -131,6 +132,8 @@ def fetch_rss_page_reviews(
                     feed = data.get("feed", {})
                     entries = feed.get("entry", [])
                     if not entries:
+                        if page == 1:
+                            print(f"[{country.upper()}|{sort_by}] Page 1 returned empty feed (app_id={app_id})", file=sys.stderr)
                         return []  # Definitive end-of-pagination, return immediately without retrying
                     if isinstance(entries, dict):
                         entries = [entries]
@@ -168,6 +171,8 @@ def fetch_rss_page_reviews(
                     return reviews
             except urllib.error.HTTPError as e:
                 if e.code in (400, 404):
+                    if page == 1:
+                        print(f"[{country.upper()}|{sort_by}] Page 1 HTTP {e.code} (app_id={app_id})", file=sys.stderr)
                     return []
                 last_error = e
             except Exception as e:
@@ -223,18 +228,25 @@ def emit_github_action_warning(title: str, message: str) -> None:
             print(f"[Warning] Failed to write to GITHUB_STEP_SUMMARY: {e}", file=sys.stderr)
 
 
+def is_scheduled_utc_slot(now_utc: datetime, target_hours: List[int], window_minutes: int = 30) -> bool:
+    """Return True if now_utc falls within [HH:00, HH:window_minutes) for any hour in target_hours."""
+    return now_utc.hour in target_hours and now_utc.minute < window_minutes
+
+
 def monitor_app_reviews(
     app_id: str,
     app_name: str,
     countries: List[str],
     max_pages_per_country: int = 10,
-    return_stats: bool = False
+    return_stats: bool = False,
+    include_web_featured: bool = False,
+    include_most_helpful: bool = True
 ) -> Any:
     """
     Monitor incremental reviews for an app across target countries:
-    1. Scrape Web landing page Most Helpful reviews.
-    2. Scrape RSS latest reviews (Apple limit: 10 pages, 500 reviews per country).
-    3. Overflow detection: track whether page 10 reached full capacity (50 reviews).
+    1. Optionally scrape Web landing page Most Helpful reviews (disabled by default).
+    2. Scrape RSS reviews (mostRecent always; mostHelpful when include_most_helpful is True).
+    3. Overflow and empty-feed detection: track page 10 ceiling hits and empty mostRecent feeds.
     """
     print(f"\n==================================================")
     print(f"🚀 Scraping reviews for: {app_name} (ID: {app_id})")
@@ -244,19 +256,24 @@ def monitor_app_reviews(
     collected_reviews = []
     overflow_stats = {
         "hit_ceiling": False,
-        "ceiling_details": []
+        "ceiling_details": [],
+        "recent_attempts": 0,
+        "recent_empty_countries": []
     }
+
+    sort_modes = ("mostRecent", "mostHelpful") if include_most_helpful else ("mostRecent",)
 
     for cc in countries:
         cc_lower = cc.lower()
-        # 1. Scrape Web featured reviews
-        web_helpful = fetch_web_featured_reviews(app_id, app_name, country=cc_lower)
-        if web_helpful:
-            print(f"  -> [{cc.upper()}] Successfully fetched Web featured reviews: {len(web_helpful)} items")
-            collected_reviews.extend(web_helpful)
+        # 1. Optionally scrape Web featured reviews
+        if include_web_featured:
+            web_helpful = fetch_web_featured_reviews(app_id, app_name, country=cc_lower)
+            if web_helpful:
+                print(f"  -> [{cc.upper()}] Successfully fetched Web featured reviews: {len(web_helpful)} items")
+                collected_reviews.extend(web_helpful)
 
-        # 2. Scrape RSS reviews (mostRecent and mostHelpful)
-        for sort_mode in ("mostRecent", "mostHelpful"):
+        # 2. Scrape RSS reviews (mostRecent and optionally mostHelpful)
+        for sort_mode in sort_modes:
             page_counts = []
             for p in range(1, max_pages_per_country + 1):
                 page_data = fetch_rss_page_reviews(app_id, app_name, country=cc_lower, page=p, sort_by=sort_mode)
@@ -273,6 +290,11 @@ def monitor_app_reviews(
                 if p == max_pages_per_country and len(page_data) >= 50:
                     overflow_stats["hit_ceiling"] = True
                     overflow_stats["ceiling_details"].append(f"{cc.upper()}|RSS {sort_mode} reached page {p} ceiling ({len(page_data)} items)")
+
+            if sort_mode == "mostRecent":
+                overflow_stats["recent_attempts"] += 1
+                if not page_counts:
+                    overflow_stats["recent_empty_countries"].append(cc.upper())
 
             status_str = " ".join(page_counts) if page_counts else "No new data"
             print(f"  -> [{cc.upper()}|RSS {sort_mode}]: {status_str}")
@@ -346,18 +368,53 @@ def build_reviews_commit_message(stats: List[Dict[str, Any]]) -> str:
     return f"{title}\n\n" + "\n".join(body_lines)
 
 
-def run_reviews_pipeline(config: Dict[str, Any]) -> List[Dict[str, Any]]:
+def run_reviews_pipeline(
+    config: Dict[str, Any],
+    force_helpful: bool = False,
+    force_prune: bool = False,
+    now_utc: Optional[datetime] = None
+) -> List[Dict[str, Any]]:
     """
     Execute full pipeline for review monitoring, ingestion, and lifecycle pruning based on config.
     """
+    now_utc = now_utc or datetime.now(timezone.utc)
+
     retention_cfg = config.get("retention", {})
     retention_days = int(retention_cfg.get("reviews_days", 180))
     max_count = int(retention_cfg.get("reviews_max_count", 100000))
     keep_all_helpful = bool(retention_cfg.get("keep_all_helpful", True))
     chunk_size_mb = float(retention_cfg.get("chunk_size_mb", 45.0))
 
+    prune_hour_utc = retention_cfg.get("prune_hour_utc", 0)
+    if prune_hour_utc is None:
+        prune_hours: List[int] = []
+        run_prune = True
+    elif isinstance(prune_hour_utc, list):
+        prune_hours = [int(h) for h in prune_hour_utc]
+        run_prune = force_prune or is_scheduled_utc_slot(now_utc, prune_hours)
+    else:
+        prune_hours = [int(prune_hour_utc)]
+        run_prune = force_prune or is_scheduled_utc_slot(now_utc, prune_hours)
+
     monitoring_cfg = config.get("monitoring", {})
     overflow_threshold = int(monitoring_cfg.get("overflow_alert_threshold", 300))
+    enable_web_featured = bool(monitoring_cfg.get("enable_web_featured", False))
+
+    helpful_hours_cfg = monitoring_cfg.get("helpful_hours_utc", [0, 12])
+    if helpful_hours_cfg is None:
+        helpful_hours: List[int] = []
+    elif isinstance(helpful_hours_cfg, list):
+        helpful_hours = [int(h) for h in helpful_hours_cfg]
+    else:
+        helpful_hours = [int(helpful_hours_cfg)]
+    scheduled_helpful = force_helpful or is_scheduled_utc_slot(now_utc, helpful_hours)
+
+    print(
+        f"🕒 Schedule ({now_utc.strftime('%Y-%m-%d %H:%M UTC')}): "
+        f"web_featured={'ON' if enable_web_featured else 'OFF'} | "
+        f"mostHelpful={'ON' if scheduled_helpful else f'new-only (UTC hours {helpful_hours})'} | "
+        f"pruning={'ON' if run_prune else f'SKIP (UTC hours {prune_hours})'}"
+    )
 
     monitored_apps = config.get("monitored_apps", [])
     if not monitored_apps:
@@ -368,6 +425,8 @@ def run_reviews_pipeline(config: Dict[str, Any]) -> List[Dict[str, Any]]:
     os.makedirs(data_dir, exist_ok=True)
 
     pipeline_stats = []
+    total_recent_attempts = 0
+    total_recent_empty = 0
 
     for app in monitored_apps:
         app_id = str(app.get("id", "")).strip()
@@ -385,8 +444,20 @@ def run_reviews_pipeline(config: Dict[str, Any]) -> List[Dict[str, Any]]:
         if os.path.exists(legacy_csv) and not os.path.exists(output_csv):
             os.rename(legacy_csv, output_csv)
 
+        is_new_app = not get_app_chunk_files(output_csv)
+        include_helpful = scheduled_helpful or is_new_app
+
         # 1. Fetch multi-channel reviews and overflow stats
-        raw_reviews, overflow_stats = monitor_app_reviews(app_id, app_name, countries, return_stats=True)
+        raw_reviews, overflow_stats = monitor_app_reviews(
+            app_id,
+            app_name,
+            countries,
+            return_stats=True,
+            include_web_featured=enable_web_featured,
+            include_most_helpful=include_helpful
+        )
+        total_recent_attempts += overflow_stats.get("recent_attempts", 0)
+        total_recent_empty += len(overflow_stats.get("recent_empty_countries", []))
 
         # 2. Incremental save with fingerprint deduplication, chunk rolling, and retention pre-filtering
         report = save_reviews_to_csv(
@@ -411,14 +482,21 @@ def run_reviews_pipeline(config: Dict[str, Any]) -> List[Dict[str, Any]]:
             full_msg = f"{warn_msg} (Ceiling details: {details})"
             emit_github_action_warning("App Store Review Overflow Alert (Missed Risk)", full_msg)
 
-        # 4. Data lifecycle pruning (180 days / 100k ceiling / mostHelpful protection / multi-chunk support)
-        prune_report = prune_reviews_data(
-            output_csv,
-            retention_days=retention_days,
-            max_count=max_count,
-            keep_all_helpful=keep_all_helpful,
-            chunk_size_mb=chunk_size_mb
-        )
+        # 4. Data lifecycle pruning (daily scheduled slot by default)
+        if run_prune:
+            prune_report = prune_reviews_data(
+                output_csv,
+                retention_days=retention_days,
+                max_count=max_count,
+                keep_all_helpful=keep_all_helpful,
+                chunk_size_mb=chunk_size_mb
+            )
+        else:
+            prune_report = {
+                "pruned_count": 0,
+                "total_after": report.get("total_records", 0),
+                "helpful_retained": None
+            }
 
         # Disambiguate app display name if multiple apps share the same name (e.g. regional Amazon apps)
         name_count = sum(1 for a in monitored_apps if a.get("name") == app_name)
@@ -445,11 +523,21 @@ def run_reviews_pipeline(config: Dict[str, Any]) -> List[Dict[str, Any]]:
         print(f"⏭️ Fingerprint deduplicated: {report.get('dedup_skipped_count', report['skipped_count'])}")
         if report.get("expired_skipped_count", 0) > 0:
             print(f"⏳ Expired pre-filtered: {report['expired_skipped_count']}")
-        print(f"✂️ Lifecycle pruned: Removed {prune_report.get('pruned_count', 0)} expired reviews")
-        print(f"📦 Total retained: {prune_report.get('total_after', 0)} (Featured protected: {prune_report.get('helpful_retained', 0)})")
+        if run_prune:
+            print(f"✂️ Lifecycle pruned: Removed {prune_report.get('pruned_count', 0)} expired reviews")
+            print(f"📦 Total retained: {prune_report.get('total_after', 0)} (Featured protected: {prune_report.get('helpful_retained', 0)})")
+        else:
+            print(f"⏭️ Lifecycle pruning: Skipped (daily UTC hour(s): {prune_hours})")
+            print(f"📦 Total retained: {report.get('total_records', 0)}")
         if overflow_stats.get("hit_ceiling"):
             print(f"⚠️ Overflow status: Hit 500 ceiling ({'; '.join(overflow_stats['ceiling_details'])})")
         print("-" * 50)
+
+    if total_recent_attempts >= 5 and (total_recent_empty / total_recent_attempts) >= 0.5:
+        emit_github_action_warning(
+            "App Store RSS Empty Response Anomaly",
+            f"{total_recent_empty}/{total_recent_attempts} mostRecent feeds returned empty in this cycle (possible Apple RSS rate-limiting or transient outage)."
+        )
 
     # Generate commit message and save to .commit_msg for CI
     commit_msg = build_reviews_commit_message(pipeline_stats)
